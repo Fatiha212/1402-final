@@ -1,0 +1,287 @@
+---
+title: "Prédiction des maladies cardiovasculaires"
+author: "Fatiha Khaziz"
+date: "`14/09/2025`"
+output: html_document
+---
+
+#  Introduction
+L’objectif de ce projet est de développer un modèle de **machine learning** permettant de prédire la présence d’une maladie cardiovasculaire à partir de données cliniques de patients.  
+Le but est de contribuer à la **détection précoce** afin de favoriser une meilleure prise en charge.
+
+---
+
+# 1. Préparation des données
+```{r}
+# Chargement des packages
+library(tidyverse)
+library(caret)
+library(rpart)
+library(nnet)
+library(pROC)
+library(GGally)
+library(e1071)
+library(ggplot2)
+```
+
+
+
+# 1.1 Charger et nettoyer les données
+
+```{r}
+# Charger le dataset
+df <- read.csv("~/1402/heart.csv")
+
+# Vérifier la structure
+str(df)
+
+# Conversion de la variable cible en facteur
+df$HeartDisease <- factor(df$HeartDisease, 
+                             levels = c(0,1),
+                             labels = c("NoDisease","Disease"))
+
+```
+
+```{r}
+summary(df)
+```
+# 1.2 Encodage variables catégorielles
+```{r}
+
+df <- df %>%
+  mutate(across(c(Sex, ChestPainType, FastingBS, RestingECG, ExerciseAngina, ST_Slope),
+                as.factor),
+         HeartDisease = as.factor(HeartDisease))
+```
+# 1.3 Division du dataset
+```{r}
+# Split train/test (80/20)
+train_index <- createDataPartition(df$HeartDisease, p = 0.8, list = FALSE)
+train <- df[train_index, ]
+test  <- df[-train_index, ]
+```
+
+# 1.4 Normalisation
+```{r}
+preproc <- preProcess(train, method = c("center", "scale"))
+train_norm <- predict(preproc, train)
+test_norm  <- predict(preproc, test)
+```
+
+
+# 1.5 Valeurs aberrantes
+
+```{r}
+boxplot(train_norm$Age, main = "Boxplot de l'âge", col = "lightblue")
+boxplot(train_norm$Cholesterol, main = "Boxplot du cholestérol", col = "lightgreen")
+boxplot(train_norm$RestingBP, main = "Boxplot de la tension artérielle au repos", col = "lightpink")
+
+
+
+```
+
+
+# 2. Exploration des données
+# 2.1 Statistiques descriptives par groupe
+
+```{r}
+train_norm %>%
+  group_by(HeartDisease) %>%
+  summarize(
+    Moy_Age = mean(Age, na.rm = TRUE),
+    SD_Age = sd(Age, na.rm = TRUE),
+    Moy_BP = mean(RestingBP, na.rm = TRUE),
+    SD_BP = sd(RestingBP, na.rm = TRUE),
+    Moy_Chol = mean(Cholesterol, na.rm = TRUE),
+    SD_Chol = sd(Cholesterol, na.rm = TRUE),
+    .groups = "drop"
+  )
+```
+Âge : Les patients malades sont en moyenne plus âgés (moyenne normalisée positive de 0.25) que les non-malades (négative de -0.31).
+Cholestérol : la moyenne normalisée est plus basse chez les malades.
+
+# 2.2 Visualisations des distributions
+```{r}
+# Histogramme de l'âge
+ggplot(train_norm, aes(x = Age, fill = HeartDisease)) +
+  geom_histogram(alpha = 0.6, bins = 30, position = "identity") +
+  labs(title = "Distribution de l'âge selon la présence de maladie",
+       x = "Âge", y = "Fréquence") +
+  theme_minimal()
+
+#  ggplot-boxplot 
+# Boxplot de l'âge par statut de maladie
+ggplot(train_norm, aes(x = HeartDisease, y = Age, fill = HeartDisease)) +
+  geom_boxplot(alpha = 0.7) +
+  labs(title = "Comparaison de l'âge par statut de maladie",
+       x = "Statut cardiaque", y = "Âge") +
+  theme_minimal()
+
+# ggplot-density
+# Courbes de densité pour le cholestérol
+ggplot(train_norm, aes(x = Cholesterol, color = HeartDisease, fill = HeartDisease)) +
+  geom_density(alpha = 0.4) +
+  labs(title = "Densité du cholestérol selon la maladie cardiaque",
+       x = "Cholestérol", y = "Densité") +
+  theme_minimal()
+```
+Histogramme & Boxplot de l'age : Confirme visuellement que le groupe "malades" tend à être plus âgé. La distribution est décalée vers la droite.
+
+# 2.3 Corrélations
+
+```{r}
+
+library(ggcorrplot)
+
+# Sélectionner uniquement les variables numériques
+num_vars <- train_norm %>% 
+  dplyr::select_if(is.numeric)
+
+# Matrice de corrélation (méthode de Pearson)
+cor_matrix <- cor(num_vars, use = "complete.obs", method = "pearson")
+
+# Visualiser la matrice
+ggcorrplot(cor_matrix, 
+           hc.order = TRUE,      # regroupe variables par similarité
+           type = "lower",       # affiche seulement triangle inférieur
+           lab = TRUE,           # affiche les coefficients
+           lab_size = 3,
+           colors = c("red", "white", "blue"),
+           title = "Matrice de corrélations des variables numériques",
+           ggtheme = theme_minimal())
+
+
+```
+
+
+
+# 3. Tests d’hypothèse
+# 3.1 Test t (Âge vs Maladie
+
+
+```{r}
+t_age <- t.test(Age ~ HeartDisease, data = train_norm)
+t_age
+```
+
+
+Interprétation :
+Le test t (p < 0.001) confirme une différence hautement significative.
+l'age est un facteur de risque important.
+
+
+# 3.2 Test du χ² (Sexe vs Maladie)
+```{r}
+table_cross <- table(train_norm$Sex, train_norm$HeartDisease)
+chisq.test(table_cross)
+prop.table(table_cross, margin = 1) * 100
+```
+
+Interprétation : p-value également très faible
+Il existe un lien statistiquement significatif entre le sexe masculin et la présence d'une maladie cardiovasculaire dans ce dataset
+Les hommes sont beaucoup plus représentés dans le groupe des malades.
+
+# 4. Modélisation
+# 4.1 Modèle Arbre de décision
+```{r}
+
+# Assurer reproductibilité
+set.seed(123)
+
+# Supprimer les lignes avec valeurs manquantes
+train_norm <- na.omit(train_norm)
+test_norm  <- na.omit(test_norm)
+
+# Vérification du facteur cible
+table(train_norm$HeartDisease)
+
+# Définir validation croisée
+ctrl <- trainControl(method = "cv", number = 5, 
+                     classProbs = TRUE, summaryFunction = twoClassSummary)
+
+# Définir la grille de paramètres
+cart_grid <- expand.grid(cp = seq(0.001, 0.05, by = 0.005))
+
+# Entraîner le modèle CART
+cart_model <- train(
+  HeartDisease ~ ., data = train_norm,
+  method = "rpart",
+  trControl = ctrl,
+  tuneGrid = cart_grid,
+  metric = "ROC"
+)
+
+# Afficher le meilleur modèle et l'arbre
+print(cart_model)
+
+
+```
+# 4.2 Réseau de Neurones
+
+```{r}
+# --- Modèle Réseau de neurones
+nnet_grid <- expand.grid(size = c(3,5,7), decay = c(0, 0.001, 0.01))
+nnet_model <- train(
+  HeartDisease ~ ., data = train_norm,
+  method = "nnet", trControl = ctrl,
+  tuneGrid = nnet_grid, metric = "ROC",
+  trace = FALSE, MaxNWts = 10000
+)
+```
+# 5.Évaluation des modèles
+# 5.1 Arbre de décision
+
+```{r}
+
+
+pred_cart_prob <- predict(cart_model, test_norm, type = "prob")
+pred_cart <- predict(cart_model, test_norm)
+
+confusionMatrix(pred_cart, test_norm$HeartDisease, positive = "Disease")
+
+
+roc_cart <- roc(response = test_norm$HeartDisease,
+                predictor = pred_cart_prob[["Disease"]])
+auc(roc_cart)
+```
+Interprétation : C'est un modèle solide et interprétable. L'AUC proche de 1 indique une excellente capacité à séparer les deux classes.
+
+# 5.2 Réseau de neurones
+
+```{r}
+pred_nnet_prob <- predict(nnet_model, test_norm, type = "prob")
+pred_nnet <- predict(nnet_model, test_norm)
+
+confusionMatrix(pred_nnet, test_norm$HeartDisease, positive = "Disease")
+
+roc_nnet <- roc(response = test_norm$HeartDisease,
+                predictor = pred_nnet_prob[["Disease"]])
+auc(roc_nnet)
+```
+Interprétation : Le réseau de neurones capture des relations non-linéaires plus complexes dans les données, ce qui lui confère un avantage en performance predictive. C'est le meilleur modèle de cette analyse.
+
+# 6. Comparaison & interprétation
+```{r}
+
+
+# Importance des variables
+varImp(cart_model)
+varImp(nnet_model)
+
+# Comparaison des AUC
+auc_cart <- auc(roc_cart)
+auc_nnet <- auc(roc_nnet)
+print(paste("AUC CART:", round(auc_cart, 3)))
+print(paste("AUC NNET:", round(auc_nnet, 3)))
+```
+
+# Le Réseau de Neurones est le meilleur modèle. Son score de 0.95 est plus élevé que celui de l'arbre de décision (0.926). Cela signifie qu'il est tout simplement plus précis pour distinguer les patients malades des patients sains.
+
+
+Il a une très bonne sensibilité (0.87) : Il est très bon pour capturer les vraies maladies. Il ne rate pas beaucoup de cas.
+
+Il a une très bonne spécificité (0.85) : Il fait peu de fausses alarmes. Quand il dit que quelqu'un est malade, on peut lui faire confiance la plupart du temps.
+
+
+
+
